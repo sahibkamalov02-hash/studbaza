@@ -24,6 +24,9 @@ class Config:
     owner_id: int | None = None
     admin_chat_id: int | None = None
     team_channel_id: int | None = None
+    anthropic_key: str = ""
+    lilbro_model: str = "claude-opus-5-6"
+    lilbro_daily_limit: int = 40
 
 
 def load() -> Config:
@@ -46,4 +49,7 @@ def load() -> Config:
         owner_id=number("OWNER_ID"),
         admin_chat_id=number("ADMIN_CHAT_ID"),
         team_channel_id=number("TEAM_CHANNEL_ID"),
+        anthropic_key=text("ANTHROPIC_API_KEY"),
+        lilbro_model=text("LILBRO_MODEL") or Config.lilbro_model,
+        lilbro_daily_limit=number("LILBRO_DAILY_LIMIT") or Config.lilbro_daily_limit,
     )

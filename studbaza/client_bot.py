@@ -1,16 +1,19 @@
 """Бот 1, клиентский. Запуск: python -m studbaza.client_bot"""
 import asyncio
 import logging
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import Command, CommandObject, CommandStart, ExceptionTypeFilter
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject, CommandStart, ExceptionTypeFilter, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
 
 from . import config, store as s, texts as t
-from .common import attachment, every, flush, kb, on_order_error, read_text, store_file
+from .common import MAX_TEXT, attachment, every, flush, kb, on_order_error, read_text, store_file
+from .lilbro import Lilbro, Unavailable
 
 TASHKENT = timezone(timedelta(hours=5))
 
@@ -71,13 +74,15 @@ router.message.filter(F.chat.type == "private")
 # --- меню: работает из любого места и прерывает текущий шаг ---
 
 @router.message(CommandStart())
-async def start(message: Message, command: CommandObject, state: FSMContext, store: s.Store):
+async def start(message: Message, command: CommandObject, state: FSMContext, store: s.Store, lilbro: Lilbro | None):
     await state.clear()
     user = message.from_user
     store.upsert_client(user.id, user.full_name, user.username)
     # ссылка с сайта: https://t.me/ИМЯ_БОТА?start=site
     await state.set_data({"source": "site" if command.args == "site" else "telegram"})
     await message.answer(t.WELCOME, reply_markup=MENU)
+    if lilbro:
+        await message.answer(t.LILBRO_HELLO)
 
 
 @router.message(Command("cancel"))
@@ -153,6 +158,10 @@ async def form_deadline(message: Message, state: FSMContext):
     if not date:
         return await message.answer("Не понял дату. Напишите будущее число в виде 25.01.2027")
     await state.update_data(deadline=date.strftime("%d.%m.%Y"))
+    await ask_files(message, state)
+
+
+async def ask_files(message: Message, state: FSMContext):
     await state.set_state(Form.files)
     await message.answer(f"Пришлите файлы к заданию (до {s.MAX_ORDER_FILES}, каждый до 20 МБ) или нажмите «Дальше».",
                          reply_markup=kb([("Дальше", "files_done")]))
@@ -330,6 +339,51 @@ async def stale_button(call: CallbackQuery):
     await call.answer("Эта кнопка уже не работает. Откройте «Мои заказы».", show_alert=True)
 
 
+# --- Lilbro: отвечает, только когда клиент не заполняет другой шаг ---
+
+@router.message(StateFilter(None), F.text)
+async def ask_lilbro(message: Message, state: FSMContext, store: s.Store, bot: Bot, lilbro: Lilbro | None):
+    if not lilbro:
+        return await fallback(message)
+    if not (text := await read_text(message)):
+        return
+    user = message.from_user
+    async with lilbro.locks[user.id]:
+        if store.lilbro_used(user.id) >= lilbro.daily_limit:
+            return await message.answer(t.LILBRO_LIMIT, reply_markup=MENU)
+        store.upsert_client(user.id, user.full_name, user.username)
+        store.lilbro_add(user.id, "user", text)
+        with suppress(TelegramAPIError):
+            await bot.send_chat_action(user.id, "typing")
+        today = datetime.now(TASHKENT).date()
+        try:
+            reply = await lilbro.ask(store.lilbro_history(user.id), store.client_orders(user.id), today)
+        except Unavailable:
+            return await message.answer(t.LILBRO_DOWN, reply_markup=MENU)
+
+        said, draft = [reply.text] if reply.text else [], None
+        if reply.human is not None:
+            store.call_human(user.id, f"{text}\n\nLilbro: {reply.human[:900]}")
+            said.append(t.LILBRO_HUMAN)
+        elif reply.order:
+            date = parse_deadline(reply.order["deadline"], today)
+            if not date:
+                said.append("К какому числу нужна работа? Напишите дату, например 25.01.2027")
+            elif await state.get_state() is None:  # пока ждали ответ, клиент мог нажать другую кнопку
+                draft = {**reply.order, "deadline": date.strftime("%d.%m.%Y"),
+                         "description": reply.order["description"][:MAX_TEXT]}
+                said.append(t.LILBRO_ORDER)
+            else:
+                said.append("Закончите текущий шаг и напишите мне снова, тогда оформим заявку.")
+        store.lilbro_add(user.id, "assistant", "\n\n".join(said))
+        for part in said:
+            await message.answer(part)
+        if draft:
+            source = (await state.get_data()).get("source", "telegram")
+            await state.set_data({**draft, "order_id": store.start_draft(user.id, source)})
+            await ask_files(message, state)
+
+
 @router.message()
 async def fallback(message: Message):
     await message.answer("Выберите действие в меню ниже.", reply_markup=MENU)
@@ -351,8 +405,8 @@ async def flush_outbox(bot, store):
     await flush(bot, store, "client", render)
 
 
-def build_dispatcher(store, cfg):
-    dp = Dispatcher(store=store, cfg=cfg)
+def build_dispatcher(store, cfg, lilbro=None):
+    dp = Dispatcher(store=store, cfg=cfg, lilbro=lilbro)
     router._parent_router = None  # позволяет собрать диспетчер повторно (в тестах)
     dp.include_router(router)
     dp.errors.register(on_order_error, ExceptionTypeFilter(s.OrderError))
@@ -366,14 +420,18 @@ async def main():
         raise SystemExit("Заполните CLIENT_BOT_TOKEN и PAYMENT_DETAILS в файле .env")
     store = s.Store(cfg.data_dir)
     bot = Bot(cfg.client_token)
+    lilbro = Lilbro(cfg.anthropic_key, cfg.lilbro_model, cfg.lilbro_daily_limit) if cfg.anthropic_key else None
+    if not lilbro:
+        logging.info("ANTHROPIC_API_KEY не задан, бот работает без Lilbro")
 
     async def job():
         store.close_expired()
+        store.remind_payments()
         await flush_outbox(bot, store)
 
     task = asyncio.create_task(every(2, job))
     try:
-        await build_dispatcher(store, cfg).start_polling(bot)
+        await build_dispatcher(store, cfg, lilbro).start_polling(bot)
     finally:
         task.cancel()
         store.close()

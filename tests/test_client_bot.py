@@ -37,12 +37,12 @@ class FakeTelegram(BaseSession):
 
 
 class Client:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, lilbro=None):
         self.tg = FakeTelegram()
         self.bot = Bot("1:test", session=self.tg)
         self.store = s.Store(tmp_path)
         self.cfg = Config(tmp_path, payment_details="РЕКВИЗИТЫ")
-        self.dp = cb.build_dispatcher(self.store, self.cfg)
+        self.dp = cb.build_dispatcher(self.store, self.cfg, lilbro)
         self.user = User(id=UID, is_bot=False, first_name="Клиент")
         self.n = 0
 

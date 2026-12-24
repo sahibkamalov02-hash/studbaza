@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id),
   sender TEXT NOT NULL CHECK(sender IN ('client','author','admin')),
   sender_id INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lilbro(
+  id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS lilbro_client ON lilbro(client_id, created_at);
 CREATE TABLE IF NOT EXISTS reviews(
   order_id INTEGER PRIMARY KEY REFERENCES orders(id),
   rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
@@ -560,7 +564,36 @@ class Store:
             self._message(order_id, sender, sender_id, text)
             self._notify("client", "message", order_id, order["client_id"], text=text)
 
+    # --- Lilbro ---
+
+    def lilbro_add(self, client_id, role, text):
+        self.db.execute("INSERT INTO lilbro(client_id,role,text,created_at) VALUES(?,?,?,?)",
+                        (client_id, role, text, self.now()))
+
+    def lilbro_used(self, client_id):
+        """Сколько сообщений клиент написал Lilbro за последние сутки."""
+        return self._one("SELECT count(*) FROM lilbro WHERE client_id=? AND role='user' AND created_at>?",
+                         client_id, self.now() - DAY)[0]
+
+    def lilbro_history(self, client_id, limit=20):
+        rows = self._all("SELECT role, text FROM lilbro WHERE client_id=? AND created_at>? ORDER BY id DESC LIMIT ?",
+                         client_id, self.now() - DAY, limit)[::-1]
+        while rows and rows[0]["role"] != "user":  # разговор должен начинаться с клиента
+            rows.pop(0)
+        return [(r["role"], r["text"]) for r in rows]
+
     # --- фоновое ---
+
+    def remind_payments(self):
+        """Одно напоминание, если счёт ждёт оплаты больше суток."""
+        with self.tx():
+            rows = self._all(
+                "SELECT * FROM orders o WHERE status IN (?,?) AND updated_at<? AND NOT EXISTS("
+                "SELECT 1 FROM outbox WHERE order_id=o.id AND kind='pay_reminder' AND created_at>=o.updated_at)",
+                WAIT_PREPAY, WAIT_FINAL, self.now() - DAY)
+            for order in rows:
+                self._notify("client", "pay_reminder", order["id"], order["client_id"])
+        return len(rows)
 
     def close_expired(self):
         """Закрывает заказы, у которых прошли 30 дней доработок, и просит отзыв."""

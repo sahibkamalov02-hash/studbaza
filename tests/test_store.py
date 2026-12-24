@@ -165,3 +165,16 @@ def test_client_never_sees_author_fee(db):
     o = db.order(i)
     assert "123 456" in t.author_card(o)
     assert "123 456" not in t.order_card(o) + t.client_notice("priced", o, {})
+
+
+def test_payment_reminder_once_per_bill(db, clock):
+    i = new(db)
+    db.set_price(i, ADM, 100, 60)
+    assert db.remind_payments() == 0
+    clock[0] += s.DAY + 1
+    assert (db.remind_payments(), db.remind_payments()) == (1, 0)
+    clock[0] += 5 * s.DAY
+    assert db.remind_payments() == 0
+    pay(db, i)
+    clock[0] += 5 * s.DAY
+    assert db.remind_payments() == 0
