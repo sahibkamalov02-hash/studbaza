@@ -89,8 +89,10 @@ def person(row):
 
 
 def author_card(o):
-    """Карточка для авторов: без имени клиента и цены."""
-    return f"Заказ №{o['id']}\nУслуга: {o['service']}\nСрок: {o['deadline']}\n\n{o['description']}"
+    """Карточка для авторов: без имени клиента и цены для него."""
+    fee = money(o["author_fee"]) if o["author_fee"] else "уточните у администратора"
+    return (f"Заказ №{o['id']}\nУслуга: {o['service']}\nСрок: {o['deadline']}\n"
+            f"Вы получите: {fee}\n\n{o['description']}")
 
 
 def staff_notice(kind, o, client, data, member=None):

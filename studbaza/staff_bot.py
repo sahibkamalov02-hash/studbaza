@@ -19,6 +19,8 @@ MAX_PRICE = 10 ** 10
 
 class Ask(StatesGroup):
     apply = State()
+    price = State()        # data: id
+    fee = State()          # data: id, price
     admin_text = State()   # data: action, id
     preview = State()      # data: id
     author_text = State()  # data: id
@@ -61,7 +63,7 @@ def admin_kb(o, payment):
     i, st = o["id"], o["status"]
     rows = []
     if st in (s.NEW, s.WAIT_PREPAY):
-        rows.append([("💰 Назвать цену", f"ask:price:{i}"), ("Отказать", f"ask:decline:{i}")])
+        rows.append([("💰 Назвать цену", f"price:{i}"), ("Отказать", f"ask:decline:{i}")])
     if payment:
         rows += [[("✅ Деньги пришли", f"paid:{payment['id']}"), ("❌ Отклонить", f"ask:reject:{payment['id']}")]]
     if st == s.WORK_CHECK:
@@ -210,17 +212,18 @@ async def order_card(call: CallbackQuery, bot: Bot, store: s.Store):
     o = store.order(arg(call))
     await call.answer()
     text = f"{t.order_card(o)}\n\nКлиент: {t.person(store.client(o['client_id']))}"
+    if o["author_fee"]:
+        text += f"\nОплата автора: {t.money(o['author_fee'])}"
     if author := store.staff(o["author_id"]):
         text += f"\nАвтор: {t.person(author)}"
     await bot.send_message(call.from_user.id, text, reply_markup=admin_kb(o, store.pending_payment(o["id"])))
 
 
-def set_price(store, i, uid, text):
+def parse_money(text):
     digits = text.replace(" ", "").replace("\u00a0", "")
-    if not (digits.isascii() and digits.isdigit() and 2 <= int(digits[:12]) <= MAX_PRICE and len(digits) <= 11):
-        raise ValueError("Напишите цену одним числом, например 200000")
-    store.set_price(i, uid, int(digits))
-    return f"Клиенту отправлена цена {t.money(int(digits))}, предоплата {t.money(s.prepay_amount(int(digits)))}."
+    if not (digits.isascii() and digits.isdigit() and len(digits) <= 11 and 2 <= int(digits) <= MAX_PRICE):
+        raise ValueError("Напишите сумму одним числом, например 200000")
+    return int(digits)
 
 
 def text_action(method, reply):
@@ -232,7 +235,6 @@ def text_action(method, reply):
 
 # действие: (вопрос, что сделать с ответом)
 ACTIONS = {
-    "price": ("Цена заказа №{} в сумах, одним числом:", set_price),
     "decline": ("Почему отказываем по заявке №{}? Причину увидит клиент.", text_action("decline", "Клиенту отправлен отказ.")),
     "reject": ("Почему отклоняем платёж №{}? Причину увидит клиент.", text_action("reject_payment", "Платёж отклонён.")),
     "return": ("Что исправить в заказе №{}? Это увидит автор.", text_action("return_work", "Работа возвращена автору.")),
@@ -242,6 +244,40 @@ ACTIONS = {
             lambda store, i, uid, text: store.message_to_client(i, "admin", uid, text) or "Отправлено клиенту."),
     "answer": ("Ответ клиенту (id {}):", text_action("answer_client", "Отправлено клиенту.")),
 }
+
+
+@admin_router.callback_query(F.data.startswith("price:"))
+async def ask_price(call: CallbackQuery, bot: Bot, fsm_storage):
+    await private_step(call, bot, fsm_storage, Ask.price,
+                       f"Заказ №{arg(call)}. Сколько заплатит клиент? Сумма в сумах, одним числом:", id=arg(call))
+
+
+@admin_router.message(Ask.price)
+async def got_price(message: Message, state: FSMContext):
+    try:
+        price = parse_money(message.text or "")
+    except ValueError as e:
+        return await message.answer(str(e))
+    await state.update_data(price=price)
+    await state.set_state(Ask.fee)
+    await message.answer(f"Цена для клиента: {t.money(price)}. Сколько из них получит автор?")
+
+
+@admin_router.message(Ask.fee)
+async def got_fee(message: Message, state: FSMContext, store: s.Store):
+    d = await state.get_data()
+    try:
+        fee = parse_money(message.text or "")
+        if fee > d["price"]:
+            raise ValueError(f"Это больше цены заказа ({t.money(d['price'])}). Напишите сумму ещё раз.")
+    except ValueError as e:  # опечатка: ждём ответ ещё раз
+        return await message.answer(str(e))
+    await state.clear()
+    store.set_price(d["id"], message.from_user.id, d["price"], fee)
+    await message.answer(f"Заказ №{d['id']}: цена отправлена клиенту.\n\nКлиент платит: {t.money(d['price'])}, "
+                         f"из них предоплата {t.money(s.prepay_amount(d['price']))}\nАвтор получит: {t.money(fee)}\n"
+                         f"Остаётся вам: {t.money(d['price'] - fee)}\n\n"
+                         "Ошиблись? До оплаты цену можно назвать заново.")
 
 
 @admin_router.callback_query(F.data.startswith("ask:"))
@@ -256,15 +292,8 @@ async def got_text(message: Message, state: FSMContext, store: s.Store):
     if not (text := await read_text(message)):
         return
     d = await state.get_data()
-    try:
-        reply = ACTIONS[d["action"]][1](store, d["id"], message.from_user.id, text)
-    except ValueError as e:  # опечатка: ждём ответ ещё раз
-        return await message.answer(str(e))
-    except s.OrderError:
-        await state.clear()
-        raise
     await state.clear()
-    await message.answer(reply)
+    await message.answer(ACTIONS[d["action"]][1](store, d["id"], message.from_user.id, text))
 
 
 @admin_router.callback_query(F.data.startswith("paid:"))
@@ -490,7 +519,7 @@ def render_notice(store, cfg, item, data):
     text = t.staff_notice(kind, o, client, data, store.staff(member_id))
     markup = None
     if kind == "new_order":
-        markup = kb([("💰 Назвать цену", f"ask:price:{o['id']}"), ("Отказать", f"ask:decline:{o['id']}")])
+        markup = kb([("💰 Назвать цену", f"price:{o['id']}"), ("Отказать", f"ask:decline:{o['id']}")])
     elif kind == "receipt":
         markup = payment_kb(data["payment_id"])
     elif kind == "order_open":

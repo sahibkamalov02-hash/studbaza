@@ -35,7 +35,7 @@ def pay(db, i, body=b"receipt"):
 
 def to_final(db, price=100_001):
     i = new(db)
-    db.set_price(i, ADM, price)
+    db.set_price(i, ADM, price, 60)
     db.confirm_payment(pay(db, i, b"r1"), ADM)
     db.take_order(i, A)
     db.submit_work(i, A, [f(db, b"SECRET", "work.docx")])
@@ -61,7 +61,7 @@ def test_result_only_after_final_payment(db):
 
 def test_preview_required(db):
     i = new(db)
-    db.set_price(i, ADM, 100)
+    db.set_price(i, ADM, 100, 60)
     db.confirm_payment(pay(db, i), ADM)
     db.take_order(i, A)
     db.submit_work(i, A, [f(db)])
@@ -72,7 +72,7 @@ def test_preview_required(db):
 
 def test_double_actions_rejected(db):
     i = new(db)
-    db.set_price(i, ADM, 100)
+    db.set_price(i, ADM, 100, 60)
     p = pay(db, i)
     with pytest.raises(s.OrderError):
         pay(db, i)
@@ -90,7 +90,7 @@ def test_double_actions_rejected(db):
 
 def test_rejected_receipt_can_be_resent_and_duplicate_flagged(db):
     i = new(db)
-    db.set_price(i, ADM, 100)
+    db.set_price(i, ADM, 100, 60)
     db.reject_payment(pay(db, i), ADM, "нет денег")
     pay(db, i)
     last = db._one("SELECT data FROM outbox WHERE kind='receipt' ORDER BY id DESC")
@@ -142,3 +142,26 @@ def test_new_draft_removes_old_files(db):
     db.add_task_file(i, C, f(db))
     db.start_draft(C)
     assert not list(db.files_dir.iterdir())
+
+
+def test_old_database_gets_author_fee(tmp_path):
+    db = s.Store(tmp_path)
+    db.db.execute("ALTER TABLE orders DROP COLUMN author_fee")
+    db.close()
+    db = s.Store(tmp_path)
+    db.upsert_client(C, "Клиент")
+    i = new(db)
+    db.set_price(i, ADM, 100, 60)
+    assert db.order(i)["author_fee"] == 60
+    for bad in (0, 101):
+        with pytest.raises(s.OrderError):
+            db.set_price(i, ADM, 100, bad)
+
+
+def test_client_never_sees_author_fee(db):
+    from studbaza import texts as t
+    i = new(db)
+    db.set_price(i, ADM, 200_000, 123_456)
+    o = db.order(i)
+    assert "123 456" in t.author_card(o)
+    assert "123 456" not in t.order_card(o) + t.client_notice("priced", o, {})

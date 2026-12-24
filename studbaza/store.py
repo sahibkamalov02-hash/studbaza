@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS orders(
   source TEXT NOT NULL DEFAULT 'telegram',
   status TEXT NOT NULL,
   audience TEXT, service TEXT, description TEXT, deadline TEXT,
-  price INTEGER, author_id INTEGER, version INTEGER NOT NULL DEFAULT 0,
+  price INTEGER, author_fee INTEGER, author_id INTEGER, version INTEGER NOT NULL DEFAULT 0,
   delivered_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS orders_client ON orders(client_id);
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
@@ -106,6 +106,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        with self.tx():  # база, созданная до появления оплаты автора
+            if "author_fee" not in [r["name"] for r in self._all("PRAGMA table_info(orders)")]:
+                self.db.execute("ALTER TABLE orders ADD COLUMN author_fee INTEGER")
 
     def close(self):
         self.db.close()
@@ -308,12 +311,15 @@ class Store:
 
     # --- админ ---
 
-    def set_price(self, order_id, admin_id, price):
+    def set_price(self, order_id, admin_id, price, author_fee):
+        """Цена для клиента и сумма, которую получит автор. Клиент сумму автора не видит."""
         if price < 2:
             raise OrderError("Цена должна быть больше нуля.")
+        if not 0 < author_fee <= price:
+            raise OrderError("Оплата автора должна быть больше нуля и не больше цены.")
         with self.tx():
             order = self._need(order_id, (NEW, WAIT_PREPAY))
-            self._move(order, WAIT_PREPAY, f"admin:{admin_id}", price=price)
+            self._move(order, WAIT_PREPAY, f"admin:{admin_id}", price=price, author_fee=author_fee)
             self._notify("client", "priced", order_id, order["client_id"])
 
     def decline(self, order_id, admin_id, reason):

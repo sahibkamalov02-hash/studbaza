@@ -98,7 +98,7 @@ def test_full_path(tmp_path):
         assert c.staff_kinds() == ["new_order"]
         assert len(c.store.order_files(i, "task")) == 2
 
-        c.store.set_price(i, 1, 200_000)
+        c.store.set_price(i, 1, 200_000, 60)
         await c.flush()
         assert "100 000 сум" in c.last().text and f"pay:{i}" in c.buttons()
         await c.tap(f"pay:{i}")
@@ -159,7 +159,7 @@ def test_blocked_client_reported_to_admins(tmp_path):
         c.store.upsert_client(UID, "Клиент")
         i = c.store.start_draft(UID)
         c.store.submit_order(i, UID, "Студент", "Дизайн", "x", "01.01.2030")
-        c.store.set_price(i, 1, 100)
+        c.store.set_price(i, 1, 100, 60)
         c.tg.blocked = True
         await c.flush()
         assert c.staff_kinds()[-1] == "not_reached"

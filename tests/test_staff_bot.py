@@ -81,10 +81,14 @@ def test_full_path(c):
         i = c.order()
         await c.flush()
         assert any("🆕" in x for x in c.sent(CHAT)) and c.docs(CHAT) == ["task.pdf"]
-        await c.tap(OWNER, f"ask:price:{i}", CHAT)
+        await c.tap(OWNER, f"price:{i}", CHAT)
         await c.say(OWNER, "дорого")
         assert c.status(i) == s.NEW
         await c.say(OWNER, "200 000")
+        await c.say(OWNER, "300000")
+        assert c.status(i) == s.NEW
+        await c.say(OWNER, "120 000")
+        assert c.store.order(i)["author_fee"] == 120_000
         assert c.store.order(i)["price"] == 200_000
         p = c.receipt(i, b"1")
         await c.tap(OWNER, f"paid:{p}", CHAT)
@@ -92,7 +96,7 @@ def test_full_path(c):
         await c.tap(OWNER, f"paid_yes:{p}", CHAT)
         await c.flush()
         post = c.sent(CHANNEL)[-1]
-        assert "Описание" in post and "Секретный" not in post and "200" not in post
+        assert "Описание" in post and "Секретный" not in post and "200" not in post and "120 000 сум" in post
 
         await c.tap(AUTHOR, f"take:{i}", CHANNEL)
         await c.flush()
@@ -124,7 +128,7 @@ def test_outsiders_and_authors_cannot_use_admin_buttons(c):
     async def go():
         await c.join(AUTHOR)
         i = c.order()
-        c.store.set_price(i, OWNER, 100)
+        c.store.set_price(i, OWNER, 100, 60)
         p = c.receipt(i, b"1")
         for uid in (OTHER, AUTHOR):
             for data in (f"paid:{p}", f"paid_yes:{p}", f"ask:reject:{p}", f"order:{i}", f"files:{i}", f"hist:{i}",
@@ -143,7 +147,7 @@ def test_two_authors_one_order(c):
         await c.join(AUTHOR)
         await c.join(OTHER)
         i = c.order()
-        c.store.set_price(i, OWNER, 100)
+        c.store.set_price(i, OWNER, 100, 60)
         c.store.confirm_payment(c.receipt(i, b"1"), OWNER)
         await c.tap(AUTHOR, f"take:{i}", CHANNEL)
         for data in (f"take:{i}", f"mine:{i}", f"myfiles:{i}", f"myhist:{i}", f"write:{i}", f"work:{i}", f"task:{i}"):
@@ -161,7 +165,7 @@ def test_blocked_author_loses_access_mid_step(c):
     async def go():
         await c.join(AUTHOR)
         i = c.order()
-        c.store.set_price(i, OWNER, 100)
+        c.store.set_price(i, OWNER, 100, 60)
         c.store.confirm_payment(c.receipt(i, b"1"), OWNER)
         await c.tap(AUTHOR, f"take:{i}")
         await c.tap(AUTHOR, f"write:{i}")
@@ -199,7 +203,7 @@ def test_help_answer_and_refund_reach_client(c):
     async def go():
         from studbaza import client_bot as cb
         i = c.order()
-        c.store.set_price(i, OWNER, 100)
+        c.store.set_price(i, OWNER, 100, 60)
         c.store.confirm_payment(c.receipt(i, b"1"), OWNER)
         c.store.call_human(C, "Помогите")
         await c.flush()
