@@ -8,10 +8,10 @@ from aiogram.client.session.base import BaseSession
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import (CallbackQuery, Chat, Document, File, InlineKeyboardMarkup, Message, Update, User)
 
-from studbaza import client_bot as cb, store as s, texts as t
+from studbaza import client_bot as cb, common, store as s, texts as t
 from studbaza.config import Config
 
-UID, ADMIN = 10, -100
+UID = 10
 
 
 class FakeTelegram(BaseSession):
@@ -41,7 +41,7 @@ class Client:
         self.tg = FakeTelegram()
         self.bot = Bot("1:test", session=self.tg)
         self.store = s.Store(tmp_path)
-        self.cfg = Config(tmp_path, "1:test", "РЕКВИЗИТЫ", ADMIN)
+        self.cfg = Config(tmp_path, payment_details="РЕКВИЗИТЫ")
         self.dp = cb.build_dispatcher(self.store, self.cfg)
         self.user = User(id=UID, is_bot=False, first_name="Клиент")
         self.n = 0
@@ -64,7 +64,9 @@ class Client:
         await self.feed(callback_query=CallbackQuery(
             id="1", from_user=self.user, chat_instance="1", data=data, message=self.msg(text="кнопки")))
 
-    async def flush(self): await cb.flush_outbox(self.bot, self.store, self.cfg)
+    async def flush(self): await cb.flush_outbox(self.bot, self.store)
+
+    def staff_kinds(self): return [r["kind"] for r in self.store.outbox_due("staff", 99)]
 
     def last(self, chat=UID):
         return [m for n, m in self.tg.calls if n in ("SendMessage", "EditMessageText") and m.chat_id == chat][-1]
@@ -85,7 +87,7 @@ def test_full_path(tmp_path):
         await c.say("вчера")
         assert "Не понял" in c.last().text
         await c.say((date.today() + timedelta(days=9)).strftime("%d.%m.%Y"))
-        await c.send_file(cb.MAX_FILE + 1)
+        await c.send_file(common.MAX_FILE + 1)
         assert "20 МБ" in c.last().text
         await asyncio.gather(c.send_file(), c.send_file())  # альбом
         await c.tap("files_done")
@@ -93,8 +95,8 @@ def test_full_path(tmp_path):
         i = int(re.search(r"№(\d+)", c.last().text)[1])
         assert c.store.order(i)["source"] == "site"
         await c.flush()
-        assert "Заявка" in c.last(ADMIN).text
-        assert sum(n == "SendDocument" for n, _ in c.tg.calls) == 2
+        assert c.staff_kinds() == ["new_order"]
+        assert len(c.store.order_files(i, "task")) == 2
 
         c.store.set_price(i, 1, 200_000)
         await c.flush()
@@ -112,7 +114,7 @@ def test_full_path(tmp_path):
         await c.tap(f"msg:{i}")
         await c.say("Привет")
         await c.flush()
-        assert "Привет" in c.last(ADMIN).text
+        assert c.staff_kinds()[-1] == "client_message"
         c.store.submit_work(i, 5, [c.store.save_bytes("work.zip", b"w")])
         c.store.approve_work(i, 1, c.store.save_bytes("p.png", b"p"))
         await c.flush()
@@ -160,8 +162,7 @@ def test_blocked_client_reported_to_admins(tmp_path):
         c.store.set_price(i, 1, 100)
         c.tg.blocked = True
         await c.flush()
-        await c.flush()
-        assert "Не удалось доставить" in c.last(ADMIN).text
+        assert c.staff_kinds()[-1] == "not_reached"
     asyncio.run(go())
 
 

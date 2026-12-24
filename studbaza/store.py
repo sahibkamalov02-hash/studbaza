@@ -17,6 +17,8 @@ DAY = 86400
 REVISION_DAYS = 30
 MAX_ORDER_FILES = 10
 
+AUTHOR, ADMIN, OWNER = "author", "admin", "owner"
+
 DRAFT = "draft"                    # клиент ещё заполняет
 NEW = "new"                        # ждёт проверки и цены
 WAIT_PREPAY = "wait_prepay"        # цена названа, ждём 50%
@@ -36,6 +38,11 @@ CHAT_STATUSES = (IN_PROGRESS, WORK_CHECK, WAIT_FINAL, FINAL_CHECK, DELIVERED, RE
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS clients(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS staff(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT,
+  role TEXT NOT NULL CHECK(role IN ('author','admin','owner')),
+  status TEXT NOT NULL CHECK(status IN ('pending','active','rejected','blocked')),
+  about TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS orders(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   client_id INTEGER NOT NULL REFERENCES clients(id),
@@ -166,6 +173,11 @@ class Store:
     def file_path(self, row):
         return self.files_dir / row["path"]
 
+    def order_files(self, order_id, kind, version=None):
+        return [r["id"] for r in self._all(
+            "SELECT id FROM files WHERE order_id=? AND kind=? AND (? IS NULL OR version=?) ORDER BY id",
+            order_id, kind, version, version)]
+
     # --- клиент ---
 
     def upsert_client(self, client_id, name, username=None):
@@ -254,7 +266,7 @@ class Store:
                 raise OrderError(f"Срок бесплатных доработок ({REVISION_DAYS} дней) закончился.")
             self._move(order, REVISION, "client")
             self._message(order_id, "client", client_id, text)
-            self._notify("staff", "revision", order_id, text=text)
+            self._notify("staff", "revision", order_id, to=order["author_id"], text=text)
 
     def _message(self, order_id, sender, sender_id, text):
         self.db.execute("INSERT INTO messages(order_id,sender,sender_id,text,created_at) VALUES(?,?,?,?,?)",
@@ -262,10 +274,10 @@ class Store:
 
     def message_from_client(self, order_id, client_id, text, file=None):
         with self.tx():
-            self._need(order_id, CHAT_STATUSES, client_id)
+            order = self._need(order_id, CHAT_STATUSES, client_id)
             self._message(order_id, "client", client_id, text)
             files = [self._add_file(order_id, "message", file)] if file else []
-            self._notify("staff", "client_message", order_id, files=files, text=text)
+            self._notify("staff", "client_message", order_id, files=files, to=order["author_id"], text=text)
 
     def call_human(self, client_id, text):
         with self.tx():
@@ -364,6 +376,8 @@ class Store:
                 return
             if preview is None:
                 raise OrderError("Приложите пример работы с водяным знаком: остаток ещё не оплачен.")
+            if self._one("SELECT 1 FROM files WHERE order_id=? AND kind='result' AND sha256=?", order_id, preview[2]):
+                raise OrderError("Это сама работа, а не пример. Клиент ещё не оплатил остаток.")
             fid = self._add_file(order_id, "preview", preview, order["version"])
             self._move(order, WAIT_FINAL, actor)
             self._notify("client", "preview", order_id, order["client_id"], files=[fid])
@@ -372,9 +386,115 @@ class Store:
         with self.tx():
             order = self._need(order_id, (WORK_CHECK,))
             self._move(order, REVISION, f"admin:{admin_id}")
-            self._notify("staff", "work_returned", order_id, text=reason)
+            self._notify("staff", "work_returned", order_id, to=order["author_id"], text=reason)
+
+    def needs_preview(self, order_id):
+        self._need(order_id, (WORK_CHECK,))
+        return not self._fully_paid(order_id)
+
+    def release(self, order_id, admin_id):
+        """Снимает автора: заказ снова видят все."""
+        with self.tx():
+            order = self._need(order_id, (IN_PROGRESS, REVISION))
+            paths = self._drop_unsent_work(order)
+            self._move(order, OPEN, f"admin:{admin_id}", author_id=None)
+            self._notify("staff", "released", order_id, to=order["author_id"])
+            self._notify("staff", "order_open", order_id)
+        for path in paths:
+            (self.files_dir / path).unlink(missing_ok=True)
+
+    def refund(self, order_id, admin_id, reason):
+        """Отмена после оплаты. Деньги админ возвращает сам, бот только записывает."""
+        with self.tx():
+            order = self._need(order_id, (OPEN, IN_PROGRESS, WORK_CHECK, WAIT_FINAL, DELIVERED, REVISION))
+            self._move(order, CANCELLED, f"admin:{admin_id}")
+            self._message(order_id, "admin", admin_id, f"Отмена с возвратом: {reason}")
+            self._notify("client", "refunded", order_id, order["client_id"], reason=reason)
+            if order["author_id"] is not None:
+                self._notify("staff", "stopped", order_id, to=order["author_id"])
+
+    def answer_client(self, client_id, admin_id, text):
+        """Ответ на обращение «Позвать человека»."""
+        if not self.client(client_id):
+            raise OrderError("Клиент не найден.")
+        with self.tx():
+            self._message(None, "admin", admin_id, text)
+            self._notify("client", "answer", client_id=client_id, text=text)
+
+    def active_orders(self, limit=40):
+        return self._all("SELECT * FROM orders WHERE status NOT IN (?,?,?) ORDER BY id LIMIT ?",
+                         DRAFT, CLOSED, CANCELLED, limit)
+
+    def pending_payment(self, order_id):
+        return self._one("SELECT * FROM payments WHERE order_id=? AND status='pending'", order_id)
+
+    def payment(self, payment_id):
+        return self._one("SELECT * FROM payments WHERE id=?", payment_id)
+
+    def history(self, order_id, limit=10):
+        rows = self._all("SELECT * FROM messages WHERE order_id=? ORDER BY id DESC LIMIT ?", order_id, limit)
+        return rows[::-1]
+
+    # --- команда ---
+
+    def ensure_owner(self, owner_id):
+        """Владелец задаётся только настройкой OWNER_ID."""
+        with self.tx():
+            self.db.execute("UPDATE staff SET role='admin' WHERE role='owner' AND id!=?", (owner_id,))
+            self.db.execute("INSERT INTO staff VALUES(?,'Владелец',NULL,'owner','active',NULL,?) "
+                            "ON CONFLICT(id) DO UPDATE SET role='owner', status='active'", (owner_id, self.now()))
+
+    def staff(self, staff_id):
+        return self._one("SELECT * FROM staff WHERE id=?", staff_id)
+
+    def is_staff(self, staff_id, *roles):
+        row = self.staff(staff_id)
+        return bool(row and row["status"] == "active" and (not roles or row["role"] in roles))
+
+    def team(self):
+        return self._all("SELECT * FROM staff WHERE status IN ('active','pending','blocked') ORDER BY status, role, name")
+
+    def update_staff_name(self, staff_id, name, username):
+        self.db.execute("UPDATE staff SET name=?, username=? WHERE id=?", (name, username, staff_id))
+
+    def apply(self, staff_id, name, username, about):
+        with self.tx():
+            row = self.staff(staff_id)
+            if row and row["status"] != "rejected":
+                raise OrderError("Ваша анкета уже есть у администраторов.")
+            self.db.execute("INSERT OR REPLACE INTO staff VALUES(?,?,?,'author','pending',?,?)",
+                            (staff_id, name, username, about, self.now()))
+            self._notify("staff", "application", staff_id=staff_id)
+
+    def decide_application(self, staff_id, accept):
+        with self.tx():
+            done = self.db.execute("UPDATE staff SET status=? WHERE id=? AND status='pending'",
+                                   ("active" if accept else "rejected", staff_id))
+            if not done.rowcount:
+                raise OrderError("Анкета уже рассмотрена.")
+            self._notify("staff", "app_accepted" if accept else "app_rejected", to=staff_id)
+
+    def change_staff(self, actor_id, staff_id, role=None, status=None):
+        """Админ управляет авторами, владелец ещё и админами."""
+        with self.tx():
+            actor, row = self.staff(actor_id), self.staff(staff_id)
+            if not row or row["status"] not in ("active", "blocked"):
+                raise OrderError("Человек не найден в команде.")
+            if row["role"] == OWNER or (actor["role"] != OWNER and (role or row["role"] != AUTHOR)):
+                raise OrderError("Это может сделать только владелец.")
+            if role not in (None, AUTHOR, ADMIN) or status not in (None, "active", "blocked"):
+                raise OrderError("Неизвестная роль.")
+            self.db.execute("UPDATE staff SET role=?, status=? WHERE id=?",
+                            (role or row["role"], status or row["status"], staff_id))
 
     # --- автор ---
+
+    def open_orders(self, limit=40):
+        return self._all("SELECT * FROM orders WHERE status=? ORDER BY id LIMIT ?", OPEN, limit)
+
+    def author_orders(self, author_id, limit=40):
+        return self._all("SELECT * FROM orders WHERE author_id=? AND status NOT IN (?,?) ORDER BY id LIMIT ?",
+                         author_id, CLOSED, CANCELLED, limit)
 
     def take_order(self, order_id, author_id):
         with self.tx():
@@ -382,16 +502,47 @@ class Store:
             self._move(order, IN_PROGRESS, f"author:{author_id}", author_id=author_id)
             self._notify("client", "taken", order_id, order["client_id"])
             self._notify("staff", "taken", order_id)
+            files = self.order_files(order_id, "task")
+            self._notify("staff", "assigned", order_id, files=files, to=author_id)
 
-    def submit_work(self, order_id, author_id, files):
-        if not files:
-            raise OrderError("Приложите файл с работой.")
+    def _own_work(self, order_id, author_id):
+        order = self._need(order_id, (IN_PROGRESS, REVISION))
+        if order["author_id"] != author_id:
+            raise OrderError("Этот заказ ведёт другой автор.")
+        return order
+
+    def _drop_unsent_work(self, order):
+        """Удаляет файлы, которые автор загрузил, но не сдал."""
+        where = "order_id=? AND kind='result' AND version>?"
+        paths = [r["path"] for r in self._all(f"SELECT path FROM files WHERE {where}", order["id"], order["version"])]
+        self.db.execute(f"DELETE FROM files WHERE {where}", (order["id"], order["version"]))
+        return paths
+
+    def start_work_upload(self, order_id, author_id):
         with self.tx():
-            order = self._need(order_id, (IN_PROGRESS, REVISION))
-            if order["author_id"] != author_id:
-                raise OrderError("Этот заказ ведёт другой автор.")
+            paths = self._drop_unsent_work(self._own_work(order_id, author_id))
+        for path in paths:
+            (self.files_dir / path).unlink(missing_ok=True)
+
+    def add_work_file(self, order_id, author_id, file):
+        """Файл ждёт сдачи: до submit_work его никто не видит."""
+        with self.tx():
+            version = self._own_work(order_id, author_id)["version"] + 1
+            count = len(self.order_files(order_id, "result", version))
+            if count >= MAX_ORDER_FILES:
+                raise OrderError(f"Можно сдать не больше {MAX_ORDER_FILES} файлов. Соберите их в архив.")
+            self._add_file(order_id, "result", file, version)
+            return count + 1
+
+    def submit_work(self, order_id, author_id, files=()):
+        with self.tx():
+            order = self._own_work(order_id, author_id)
             version = order["version"] + 1
-            ids = [self._add_file(order_id, "result", f, version) for f in files]
+            for file in files:
+                self._add_file(order_id, "result", file, version)
+            ids = self.order_files(order_id, "result", version)
+            if not ids:
+                raise OrderError("Приложите файл с работой.")
             self._move(order, WORK_CHECK, f"author:{author_id}", version=version)
             self._notify("staff", "work_submitted", order_id, files=ids)
 
@@ -429,5 +580,8 @@ class Store:
     def outbox_failed(self, item, error):
         with self.tx():
             self.db.execute("UPDATE outbox SET error=? WHERE id=?", (error[:500], item["id"]))
-            if item["target"] == "client":
-                self._notify("staff", "not_reached", item["order_id"], client_id=item["client_id"], text=error[:300])
+            to = json.loads(item["data"]).get("to")
+            if item["target"] == "client" or to is not None:
+                who = "клиенту" if item["target"] == "client" else "автору"
+                self._notify("staff", "not_reached", item["order_id"], client_id=item["client_id"],
+                             who=who, person=item["client_id"] or to, text=error[:300])

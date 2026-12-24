@@ -1,24 +1,17 @@
 """Бот 1, клиентский. Запуск: python -m studbaza.client_bot"""
 import asyncio
-import io
-import json
 import logging
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.exceptions import (TelegramAPIError, TelegramForbiddenError, TelegramNetworkError,
-                                TelegramRetryAfter)
 from aiogram.filters import Command, CommandObject, CommandStart, ExceptionTypeFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (CallbackQuery, ErrorEvent, FSInputFile, InlineKeyboardButton,
-                           InlineKeyboardMarkup, KeyboardButton, Message, ReplyKeyboardMarkup)
+from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
 
 from . import config, store as s, texts as t
+from .common import attachment, every, flush, kb, on_order_error, read_text, store_file
 
-log = logging.getLogger("client_bot")
-MAX_FILE = 20 * 1024 * 1024  # больше Telegram не даёт скачать боту
-MAX_TEXT = 3000
 TASHKENT = timezone(timedelta(hours=5))
 
 
@@ -42,11 +35,6 @@ class Ask(StatesGroup):
 MENU = ReplyKeyboardMarkup(resize_keyboard=True, keyboard=[
     [KeyboardButton(text=t.BTN_NEW), KeyboardButton(text=t.BTN_ORDERS)],
     [KeyboardButton(text=t.BTN_RULES), KeyboardButton(text=t.BTN_HELP)]])
-
-
-def kb(*rows):
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=text, callback_data=data) for text, data in row] for row in rows if row])
 
 
 def order_kb(o):
@@ -78,54 +66,8 @@ def parse_deadline(text, today):
     return date if date >= today else None
 
 
-def attachment(message: Message):
-    """(объект Telegram, имя файла) или None."""
-    if message.document:
-        return message.document, message.document.file_name or "file"
-    if message.photo:
-        return message.photo[-1], "photo.jpg"
-    return None
-
-
-async def fetch(message: Message, bot: Bot, store: s.Store):
-    obj, name = attachment(message)
-    if (obj.file_size or 0) > MAX_FILE:
-        raise s.OrderError("Файл больше 20 МБ. Сожмите его или пришлите ссылку в описании.")
-    buf = io.BytesIO()
-    await bot.download(obj, destination=buf)
-    return store.save_bytes(name, buf.getvalue())
-
-
-async def store_file(message, bot, store, action):
-    """Скачивает вложение и передаёт его в action. Если действие не прошло, файл удаляется."""
-    file = await fetch(message, bot, store)
-    try:
-        return action(file)
-    except BaseException:
-        store.discard(file)
-        raise
-
-
-async def read_text(message: Message):
-    text = (message.text or message.caption or "").strip()
-    if not text:
-        await message.answer("Напишите, пожалуйста, текстом.")
-    elif len(text) > MAX_TEXT:
-        await message.answer(f"Слишком длинно: не больше {MAX_TEXT} знаков. Остальное можно приложить файлом.")
-    else:
-        return text
-
-
 router = Router()
 router.message.filter(F.chat.type == "private")
-group_router = Router()
-
-
-@group_router.message(Command("id"))
-async def chat_id(message: Message):
-    await message.answer(f"ID этого чата: {message.chat.id}")
-
-
 # --- меню: работает из любого места и прерывает текущий шаг ---
 
 @router.message(CommandStart())
@@ -393,73 +335,26 @@ async def fallback(message: Message):
     await message.answer("Выберите действие в меню ниже.", reply_markup=MENU)
 
 
-async def on_order_error(event: ErrorEvent):
-    """Понятные отказы (OrderError) показываем человеку."""
-    if event.update.callback_query:
-        await event.update.callback_query.answer(str(event.exception)[:200], show_alert=True)
-    elif event.update.message:
-        await event.update.message.answer(str(event.exception))
-
-
 # --- отправка уведомлений ---
 
-async def send_item(bot, store, chat_id, item):
-    order = store.order(item["order_id"]) if item["order_id"] else None
-    data, markup = json.loads(item["data"]), None
-    if item["target"] == "client":
-        text = t.client_notice(item["kind"], order, data)
+async def flush_outbox(bot, store):
+    def render(item, data):
+        order = store.order(item["order_id"]) if item["order_id"] else None
         if item["kind"] == "ask_review":
             markup = kb([(f"{n}⭐", f"rate:{order['id']}:{n}") for n in range(1, 6)])
         elif item["kind"] == "message":
             markup = kb([("Ответить", f"msg:{order['id']}")])
         else:
-            markup = order_kb(order)
-    else:
-        client = store.client(order["client_id"] if order else item["client_id"])
-        text = t.staff_notice(item["kind"], order, client, data)
-    await bot.send_message(chat_id, text, reply_markup=markup)
-    for file_id in json.loads(item["file_ids"]):
-        row = store.file(file_id)
-        await bot.send_document(chat_id, FSInputFile(store.file_path(row), filename=row["name"]))
+            markup = order_kb(order) if order else None
+        return item["client_id"], t.client_notice(item["kind"], order, data), markup
 
-
-async def flush_outbox(bot, store, cfg):
-    items = store.outbox_due("client")
-    if cfg.admin_chat_id:
-        items += store.outbox_due("staff")
-    for item in items:
-        chat_id = item["client_id"] if item["target"] == "client" else cfg.admin_chat_id
-        try:
-            await send_item(bot, store, chat_id, item)
-        except TelegramRetryAfter as e:
-            store.outbox_retry(item["id"], e.retry_after, count=False)
-        except TelegramNetworkError:
-            store.outbox_retry(item["id"], 15, count=False)
-        except (TelegramAPIError, OSError, KeyError) as e:
-            log.warning("Уведомление %s не отправлено: %s", item["id"], e)
-            if isinstance(e, TelegramForbiddenError) or item["attempts"] >= 4:
-                store.outbox_failed(item, str(e))
-            else:
-                store.outbox_retry(item["id"], 30 * (item["attempts"] + 1))
-        else:
-            store.outbox_sent(item["id"])
-
-
-async def background(bot, store, cfg):
-    while True:
-        try:
-            store.close_expired()
-            await flush_outbox(bot, store, cfg)
-        except Exception:
-            log.exception("Ошибка фоновой задачи")
-        await asyncio.sleep(2)
+    await flush(bot, store, "client", render)
 
 
 def build_dispatcher(store, cfg):
     dp = Dispatcher(store=store, cfg=cfg)
-    for r in (group_router, router):
-        r._parent_router = None  # позволяет собрать диспетчер повторно (в тестах)
-        dp.include_router(r)
+    router._parent_router = None  # позволяет собрать диспетчер повторно (в тестах)
+    dp.include_router(router)
     dp.errors.register(on_order_error, ExceptionTypeFilter(s.OrderError))
     return dp
 
@@ -467,13 +362,16 @@ def build_dispatcher(store, cfg):
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = config.load()
-    if not cfg.token or not cfg.payment_details:
+    if not cfg.client_token or not cfg.payment_details:
         raise SystemExit("Заполните CLIENT_BOT_TOKEN и PAYMENT_DETAILS в файле .env")
-    if not cfg.admin_chat_id:
-        log.warning("ADMIN_CHAT_ID не задан: заявки сохраняются, но администраторы их не увидят")
     store = s.Store(cfg.data_dir)
-    bot = Bot(cfg.token)
-    task = asyncio.create_task(background(bot, store, cfg))
+    bot = Bot(cfg.client_token)
+
+    async def job():
+        store.close_expired()
+        await flush_outbox(bot, store)
+
+    task = asyncio.create_task(every(2, job))
     try:
         await build_dispatcher(store, cfg).start_polling(bot)
     finally:

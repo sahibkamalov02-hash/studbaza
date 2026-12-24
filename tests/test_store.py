@@ -109,7 +109,7 @@ def test_revision_before_and_after_payment(db, clock):
     i = to_final(db)
     db.request_revision(i, C, "правки")
     db.submit_work(i, A, [f(db)])
-    db.approve_work(i, ADM, f(db))
+    db.approve_work(i, ADM, f(db, b"preview2"))
     assert db.order(i)["status"] == s.WAIT_FINAL
     db.confirm_payment(pay(db, i, b"r2"), ADM)
     first = db.order(i)["delivered_at"]

@@ -18,17 +18,32 @@ def load_env(path=".env"):
 @dataclass(frozen=True)
 class Config:
     data_dir: Path
-    token: str = ""
+    client_token: str = ""
+    staff_token: str = ""
     payment_details: str = ""
+    owner_id: int | None = None
     admin_chat_id: int | None = None
+    team_channel_id: int | None = None
 
 
 def load() -> Config:
     load_env()
-    chat = os.getenv("ADMIN_CHAT_ID", "").strip()
+
+    def text(name):
+        return os.getenv(name, "").strip()
+
+    def number(name):
+        try:
+            return int(text(name)) if text(name) else None
+        except ValueError:
+            raise SystemExit(f"{name} в файле .env должен быть числом")
+
     return Config(
-        data_dir=Path(os.getenv("DATA_DIR") or "data"),
-        token=os.getenv("CLIENT_BOT_TOKEN", "").strip(),
-        payment_details=os.getenv("PAYMENT_DETAILS", "").strip(),
-        admin_chat_id=int(chat) if chat else None,
+        data_dir=Path(text("DATA_DIR") or "data"),
+        client_token=text("CLIENT_BOT_TOKEN"),
+        staff_token=text("STAFF_BOT_TOKEN"),
+        payment_details=text("PAYMENT_DETAILS"),
+        owner_id=number("OWNER_ID"),
+        admin_chat_id=number("ADMIN_CHAT_ID"),
+        team_channel_id=number("TEAM_CHANNEL_ID"),
     )

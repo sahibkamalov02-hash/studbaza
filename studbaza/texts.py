@@ -1,4 +1,4 @@
-"""Все тексты клиентского бота. Правьте здесь, код трогать не нужно."""
+"""Тексты двух ботов. Правьте здесь, код трогать не нужно."""
 from . import store as s
 
 BTN_NEW, BTN_ORDERS = "📝 Новая заявка", "📦 Мои заказы"
@@ -46,7 +46,7 @@ def order_card(o):
 
 
 def client_notice(kind, o, data):
-    n = f"№{o['id']}"
+    n = f"№{o['id']}" if o else ""
     if kind == "priced":
         return (f"Заявка {n} проверена.\n\nЦена: {money(o['price'])}\n"
                 f"Предоплата 50%: {money(s.prepay_amount(o['price']))}")
@@ -57,6 +57,8 @@ def client_notice(kind, o, data):
                 "Если что-то не так, нажмите «Нужны правки».")
     return {
         "declined": f"К сожалению, мы не можем взять заявку {n}.\nПричина: {data.get('reason')}",
+        "refunded": f"Заказ {n} отменён, деньги вернёт администратор.\nПричина: {data.get('reason')}",
+        "answer": f"Ответ администратора:\n\n{data.get('text')}",
         "prepay_ok": f"Предоплата по заказу {n} получена. Подбираем автора.",
         "taken": f"Автор начал работу над заказом {n}. Ему можно написать.",
         "payment_rejected": (f"Не удалось подтвердить оплату по заказу {n}.\nПричина: {data.get('reason')}\n\n"
@@ -68,29 +70,62 @@ def client_notice(kind, o, data):
     }[kind]
 
 
-def staff_notice(kind, o, client, data):
-    who = f"{client['name']} (id {client['id']})" if client else ""
+# --- рабочий бот ---
+
+BTN_FREE, BTN_MY = "🆓 Свободные заказы", "📂 Мои заказы"
+BTN_ALL, BTN_TEAM = "🗂 Все заказы", "👥 Команда"
+
+APPLY = ("Это рабочий бот StudBaza для авторов и администраторов.\n\nЧтобы стать автором, расскажите о себе одним "
+         "сообщением: что умеете делать, какой опыт, ссылки на примеры.")
+STAFF_WELCOME = "Рабочий бот StudBaza. Уведомления о заказах придут сюда, действия в меню ниже."
+AUTHOR_RULES = ("Правила: связь с клиентом только через бота, без личных контактов и оплат напрямую. "
+                "Не отправляйте клиенту готовую работу или ссылку на неё: файл выдаёт бот после оплаты.")
+ROLES = {"author": "автор", "admin": "админ", "owner": "владелец"}
+STAFF_STATUS = {"active": "", "pending": ", анкета на рассмотрении", "blocked": ", доступ закрыт"}
+
+
+def person(row):
+    return row["name"] + (f" @{row['username']}" if row["username"] else "") + f" (id {row['id']})"
+
+
+def author_card(o):
+    """Карточка для авторов: без имени клиента и цены."""
+    return f"Заказ №{o['id']}\nУслуга: {o['service']}\nСрок: {o['deadline']}\n\n{o['description']}"
+
+
+def staff_notice(kind, o, client, data, member=None):
     n = f"№{o['id']}" if o else ""
     text = data.get("text")
     if kind == "new_order":
-        return (f"🆕 Заявка {n}\nКлиент: {who}, {o['audience']}\nУслуга: {o['service']}\n"
+        return (f"🆕 Заявка {n}\nКлиент: {person(client)}, {o['audience']}\nУслуга: {o['service']}\n"
                 f"Срок: {o['deadline']}\n\n{o['description']}")
     if kind == "receipt":
         part = "предоплата" if data["part"] == "prepay" else "остаток"
         warn = (f"\n\n⚠️ Точно такой же файл чека уже присылали по заказу №{data['duplicate_of']}."
                 if data.get("duplicate_of") else "")
-        return (f"💳 Чек по заказу {n}: {part}, {money(data['amount'])}\nПлатёж №{data['payment_id']}. Клиент: {who}\n"
+        return (f"💳 Чек по заказу {n}: {part}, {money(data['amount'])}\nПлатёж №{data['payment_id']}. "
+                f"Клиент: {person(client)}\n"
                 f"Подтверждайте только после того, как увидите деньги на счёте.{warn}")
+    if kind == "application":
+        return f"👤 Анкета автора: {person(member)}\n\n{member['about']}"
+    if kind == "order_open":
+        return f"🆓 Свободен\n{author_card(o)}"
+    if kind == "assigned":
+        return f"Заказ ваш!\n{author_card(o)}\n\n{AUTHOR_RULES}"
+    if kind == "help":
+        return f"🆘 Клиент зовёт человека: {person(client)}\n\n{text}"
     return {
         "cancelled": f"Клиент отменил заявку {n}.",
-        "order_open": f"✅ Предоплата по заказу {n} подтверждена, нужен автор.",
-        "taken": f"Автор взял заказ {n}.",
-        "work_submitted": f"📎 Автор сдал работу по заказу {n}, проверьте.",
-        "work_returned": f"↩️ Работа по заказу {n} возвращена автору:\n\n{text}",
+        "taken": f"Заказ {n} взят в работу. Автор: {person(member) if member else ''}",
+        "work_submitted": f"📎 Сдана работа по заказу {n}, проверьте.",
+        "work_returned": f"↩️ Заказ {n} вернули на доработку:\n\n{text}",
         "revision": f"✏️ Клиент просит правки по заказу {n}:\n\n{text}",
         "client_message": f"💬 Клиент пишет по заказу {n}:\n\n{text}",
-        "help": f"🆘 Клиент зовёт человека: {who}\n\n{text}",
+        "released": f"Заказ {n} передан другому автору.",
+        "stopped": f"Заказ {n} отменён. Работу можно остановить.",
+        "app_accepted": f"Вы в команде! Нажмите /start, чтобы открыть меню.\n\n{AUTHOR_RULES}",
+        "app_rejected": "Спасибо за анкету. Сейчас мы не можем взять вас в команду.",
         "rating": f"⭐ Оценка заказа {n}: {data.get('rating')} из 5",
         "review": f"📝 Отзыв о заказе {n}:\n\n{text}",
-        "not_reached": f"⚠️ Не удалось доставить сообщение клиенту {who} {n}: {text}",
+        "not_reached": f"⚠️ Не доставлено сообщение {data.get('who')} (id {data.get('person')}) {n}: {text}",
     }[kind]
