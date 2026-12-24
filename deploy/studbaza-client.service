@@ -1,0 +1,22 @@
+[Unit]
+Description=StudBaza: Клиентский бот
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=studbaza
+WorkingDirectory=/opt/studbaza
+Environment=DATA_DIR=/var/lib/studbaza PYTHONUNBUFFERED=1
+ExecStart=/opt/studbaza/.venv/bin/python -m studbaza.client_bot
+Restart=always
+RestartSec=10
+StateDirectory=studbaza
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

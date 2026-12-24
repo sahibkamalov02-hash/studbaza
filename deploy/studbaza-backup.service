@@ -1,0 +1,15 @@
+[Unit]
+Description=StudBaza: копия базы и файлов
+
+[Service]
+Type=oneshot
+User=studbaza
+WorkingDirectory=/opt/studbaza
+Environment=DATA_DIR=/var/lib/studbaza
+ExecStart=/opt/studbaza/.venv/bin/python -m studbaza.backup /var/backups/studbaza
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/studbaza /var/backups/studbaza

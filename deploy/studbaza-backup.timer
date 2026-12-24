@@ -1,0 +1,9 @@
+[Unit]
+Description=StudBaza: ежедневная копия
+
+[Timer]
+OnCalendar=*-*-* 03:17:00 Asia/Tashkent
+Persistent=true
+
+[Install]
+WantedBy=timers.target
