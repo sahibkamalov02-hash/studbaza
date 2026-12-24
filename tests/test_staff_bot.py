@@ -242,7 +242,8 @@ def test_all_staff_notices_render(c):
     i = c.order()
     c.store.apply(AUTHOR, "А", None, "о себе")
     c.store.db.execute("UPDATE orders SET author_id=?", (AUTHOR,))
-    data = dict(part="final", amount=1, payment_id=1, staff_id=AUTHOR, text="x")
+    data = dict(part="final", amount=1, payment_id=1, staff_id=AUTHOR, text="x",
+                contact="c", audience="a", service="s", description="d", deadline="d")
     for kind in kinds:
         item = dict(kind=kind, order_id=i, client_id=C)
         assert sb.render_notice(c.store, c.cfg, item, data)[1]

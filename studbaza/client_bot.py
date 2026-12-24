@@ -2,7 +2,7 @@
 import asyncio
 import logging
 from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -12,10 +12,10 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
 
 from . import config, store as s, texts as t
+from .config import TASHKENT
 from .common import MAX_TEXT, attachment, every, flush, kb, on_order_error, read_text, store_file
 from .lilbro import Lilbro, Unavailable
 
-TASHKENT = timezone(timedelta(hours=5))
 
 
 class Form(StatesGroup):
@@ -78,6 +78,12 @@ async def start(message: Message, command: CommandObject, state: FSMContext, sto
     await state.clear()
     user = message.from_user
     store.upsert_client(user.id, user.full_name, user.username)
+    if (command.args or "").startswith("w_"):  # заявка, заполненная на сайте
+        order_id, lead = store.claim_lead(command.args[2:], user.id)
+        await message.answer(f"Продолжим заявку с сайта.\n\nУслуга: {lead['service']}\nСрок: {lead['deadline']}",
+                             reply_markup=MENU)
+        await state.set_data({"order_id": order_id, **{k: lead[k] for k in s.LEAD_FIELDS}})
+        return await ask_files(message, state)
     # ссылка с сайта: https://t.me/ИМЯ_БОТА?start=site
     await state.set_data({"source": "site" if command.args == "site" else "telegram"})
     await message.answer(t.WELCOME, reply_markup=MENU)
@@ -427,6 +433,7 @@ async def main():
     async def job():
         store.close_expired()
         store.remind_payments()
+        store.report_lost_leads()
         await flush_outbox(bot, store)
 
     task = asyncio.create_task(every(2, job))

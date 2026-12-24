@@ -1,7 +1,10 @@
 """Настройки из переменных окружения или файла .env."""
 import os
 from dataclasses import dataclass
+from datetime import timedelta, timezone
 from pathlib import Path
+
+TASHKENT = timezone(timedelta(hours=5))
 
 
 def load_env(path=".env"):
@@ -30,6 +33,8 @@ class Config:
     anthropic_key: str = ""
     lilbro_model: str = "claude-opus-5-6"
     lilbro_daily_limit: int = 40
+    bot_username: str = ""
+    site_port: int = 8080
 
 
 def load() -> Config:
@@ -52,6 +57,8 @@ def load() -> Config:
         owner_id=number("OWNER_ID"),
         admin_chat_id=number("ADMIN_CHAT_ID"),
         team_channel_id=number("TEAM_CHANNEL_ID"),
+        bot_username=text("CLIENT_BOT_USERNAME").lstrip("@"),
+        site_port=number("SITE_PORT") or Config.site_port,
         anthropic_key=text("ANTHROPIC_API_KEY"),
         lilbro_model=text("LILBRO_MODEL") or Config.lilbro_model,
         lilbro_daily_limit=number("LILBRO_DAILY_LIMIT") or Config.lilbro_daily_limit,

@@ -40,6 +40,20 @@ if filled CLIENT_BOT_TOKEN && filled PAYMENT_DETAILS; then
 else
   echo "Клиентский бот не запущен: заполните CLIENT_BOT_TOKEN и PAYMENT_DETAILS в $APP/.env"
 fi
+if filled CLIENT_BOT_USERNAME; then run studbaza-web; else echo "Сайт не запущен: заполните CLIENT_BOT_USERNAME в $APP/.env"; fi
+if filled SITE_DOMAIN; then
+  domain=$(sed -n 's/^SITE_DOMAIN=//p' .env | tail -1 | tr -d "[:space:]\"'")
+  [[ "$domain" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "SITE_DOMAIN должен быть вида studbaza.uz, без https://"; exit 1; }
+  port=$(sed -n 's/^SITE_PORT=//p' .env | tail -1 | tr -d '[:space:]')
+  command -v caddy >/dev/null || { apt-get update -q; apt-get install -y -q caddy; }
+  # чужие настройки Caddy сохраняем рядом
+  if [ -f /etc/caddy/Caddyfile ] && ! grep -q '^# StudBaza' /etc/caddy/Caddyfile; then
+    cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.before-studbaza"
+  fi
+  printf '# StudBaza: файл создаёт deploy/install.sh\n%s {\n\tencode gzip\n\treverse_proxy 127.0.0.1:%s\n}\n' "$domain" "${port:-8080}" > /etc/caddy/Caddyfile
+  run caddy
+  echo "Сайт: https://$domain"
+fi
 for name in OWNER_ID ADMIN_CHAT_ID; do
   filled "$name" || echo "Ещё не заполнено: $name. Номер покажет рабочий бот по команде /id"
 done

@@ -7,6 +7,7 @@
 """
 import hashlib
 import json
+import secrets
 import sqlite3
 import time
 import uuid
@@ -16,6 +17,8 @@ from pathlib import Path
 DAY = 86400
 REVISION_DAYS = 30
 MAX_ORDER_FILES = 10
+LEAD_FIELDS = ("audience", "service", "description", "deadline")
+LEAD_WAIT = 15 * 60  # столько ждём, что клиент с сайта отправит заявку в боте
 
 AUTHOR, ADMIN, OWNER = "author", "admin", "owner"
 
@@ -71,6 +74,10 @@ CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY, order_id INTEGER REFERENCES orders(id),
   sender TEXT NOT NULL CHECK(sender IN ('client','author','admin')),
   sender_id INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS leads(
+  token TEXT PRIMARY KEY, audience TEXT NOT NULL, service TEXT NOT NULL, description TEXT NOT NULL,
+  deadline TEXT NOT NULL, contact TEXT NOT NULL, client_id INTEGER, order_id INTEGER,
+  reported INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lilbro(
   id INTEGER PRIMARY KEY, client_id INTEGER NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -563,6 +570,37 @@ class Store:
                 raise OrderError("Этот заказ ведёт другой автор.")
             self._message(order_id, sender, sender_id, text)
             self._notify("client", "message", order_id, order["client_id"], text=text)
+
+    # --- заявки с сайта ---
+
+    def add_lead(self, audience, service, description, deadline, contact):
+        """Заявка с сайта. Возвращает секретный код для ссылки в бота."""
+        token = secrets.token_urlsafe(16)
+        self.db.execute("INSERT INTO leads(token,audience,service,description,deadline,contact,created_at) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        (token, audience, service, description, deadline, contact, self.now()))
+        return token
+
+    def claim_lead(self, token, client_id):
+        """Клиент открыл ссылку с сайта: переносит заявку в его черновик."""
+        lead = self._one("SELECT * FROM leads WHERE token=?", token)
+        if lead is None or lead["client_id"] not in (None, client_id):
+            raise OrderError("Заявка с сайта не найдена. Оформите её здесь: «Новая заявка».")
+        if self._one("SELECT 1 FROM orders WHERE id=? AND status!=?", lead["order_id"], DRAFT):
+            raise OrderError(f"Эта заявка уже отправлена, её номер {lead['order_id']}. Она в разделе «Мои заказы».")
+        order_id = self.start_draft(client_id, "site")
+        self.db.execute("UPDATE leads SET client_id=?, order_id=? WHERE token=?", (client_id, order_id, token))
+        return order_id, lead
+
+    def report_lost_leads(self):
+        """Клиент заполнил форму на сайте, но в боте заявку не отправил: сообщает админам его контакт."""
+        with self.tx():
+            rows = self._all("SELECT * FROM leads l WHERE reported=0 AND created_at<? AND NOT EXISTS("
+                             "SELECT 1 FROM orders WHERE id=l.order_id AND status!=?)", self.now() - LEAD_WAIT, DRAFT)
+            for lead in rows:
+                self.db.execute("UPDATE leads SET reported=1 WHERE token=?", (lead["token"],))
+                self._notify("staff", "site_lead", contact=lead["contact"], **{k: lead[k] for k in LEAD_FIELDS})
+        return len(rows)
 
     # --- Lilbro ---
 

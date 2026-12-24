@@ -118,6 +118,10 @@ def staff_notice(kind, o, client, data, member=None):
                 f"Подтверждайте только после того, как увидите деньги на счёте.{warn}")
     if kind == "application":
         return f"👤 Анкета автора: {person(member)}\n\n{member['about']}"
+    if kind == "site_lead":
+        return (f"🌐 Заявка с сайта, клиент не дошёл до бота\nСвязаться: {data['contact']}\n{data['audience']}\n"
+                f"Услуга: {data['service']}\nСрок: {data['deadline']}\n\n{data['description']}\n\n"
+                "Попросите клиента открыть бота: заказ и оплата проходят там.")
     if kind == "order_open":
         return f"🆓 Свободен\n{author_card(o)}"
     if kind == "assigned":

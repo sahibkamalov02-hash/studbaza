@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StudBaza: презентации, дизайн, тексты, таблицы и сайты на заказ</title>
+<meta name="description" content="Половина вперёд, остаток после того, как увидите часть готовой работы. Заявка на сайте или в Telegram.">
+<meta property="og:title" content="StudBaza">
+<meta property="og:description" content="Презентации, дизайн, тексты, таблицы и сайты на заказ. Остаток платите после просмотра.">
+<meta name="theme-color" content="#1f3fbf">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/unbounded-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/form.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="top wrap">
+  <a class="logo" href="/">StudBaza</a>
+  <nav aria-label="Разделы">
+    <a href="#who">Кому</a>
+    <a href="#how">Как проходит заказ</a>
+    <a href="#questions">Вопросы</a>
+  </nav>
+  <a class="btn small line" href="{{BOT}}">Telegram</a>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <h1>Сначала увидите работу, потом заплатите остаток</h1>
+      <p class="lead">Делаем презентации, дизайн, тексты, таблицы и сайты. Половина вперёд, вторая половина после того, как посмотрите часть готовой работы.</p>
+      <div class="actions">
+        <a class="btn" href="#order">Оставить заявку</a>
+        <a class="btn line" href="{{BOT}}">Открыть в Telegram</a>
+      </div>
+    </div>
+    <figure class="slip" aria-label="Пример: так бот показывает путь заказа">
+      <figcaption>Как бот ведёт заказ</figcaption>
+      <ol>
+        <li class="done">Заявка проверена, цена названа</li>
+        <li class="done">Предоплата 50% получена</li>
+        <li class="done">Автор закончил, мы проверили</li>
+        <li class="now">Вы смотрите часть работы</li>
+        <li>Оплата остатка</li>
+        <li>Файл целиком у вас</li>
+      </ol>
+    </figure>
+  </div>
+</section>
+
+<section class="wrap block" id="who">
+  <h2>С чем к нам приходят</h2>
+  <div class="who">
+    <article>
+      <h3>Студенты</h3>
+      <p>Презентация к выступлению, оформление текста по требованиям, редактура, таблицы и графики.</p>
+    </article>
+    <article>
+      <h3>Предприниматели</h3>
+      <p>Логотип, меню, посты, каталог, учёт в таблице, страница или Telegram-бот для заявок.</p>
+    </article>
+    <article>
+      <h3>Компании</h3>
+      <p>Презентации для клиентов, отчёты, коммерческие предложения, сайты и оформление документов.</p>
+    </article>
+  </div>
+</section>
+
+{{WORKS}}
+
+<section class="how" id="how">
+  <div class="wrap block">
+    <h2>Как проходит заказ</h2>
+    <ol class="steps">
+      <li><h3>Вы описываете задачу</h3><p>На сайте или в боте: что нужно, к какому числу, какие есть файлы.</p></li>
+      <li><h3>Администратор называет цену</h3><p>До оплаты заявку можно отменить самому, это бесплатно.</p></li>
+      <li><h3>Вы платите 50%</h3><p>Присылаете чек в бот. Работа начинается, когда деньги поступили на счёт.</p></li>
+      <li><h3>Смотрите часть работы</h3><p>Она приходит с водяным знаком. Нужны правки? Скажите до оплаты остатка.</p></li>
+      <li><h3>Платите остаток и получаете файл</h3><p>Бот присылает работу целиком сразу после подтверждения оплаты.</p></li>
+      <li><h3>{{DAYS}} дней на доработки</h3><p>Правки по исходному заданию бесплатны. Срок идёт с первой выдачи файла.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="wrap block order" id="order">
+  <div>
+    <h2>Оставить заявку</h2>
+    <p class="lead">Заполните форму, затем откройте бота: там можно приложить файлы, узнать цену и следить за заказом.</p>
+    <p>Удобнее сразу в Telegram? <a href="{{BOT}}">Открыть бота</a></p>
+  </div>
+  <div>
+    <form id="form" novalidate>
+      <div class="pair">
+        <div class="field"><label for="audience">Кто вы</label>
+          <select id="audience" name="audience" required>{{AUDIENCES}}</select></div>
+        <div class="field"><label for="service">Что нужно</label>
+          <select id="service" name="service" required>{{SERVICES}}</select></div>
+      </div>
+      <div class="field"><label for="description">Опишите задачу</label>
+        <textarea id="description" name="description" rows="5" maxlength="3000" required placeholder="Например: презентация на 12 слайдов о кофейне, фото пришлю"></textarea></div>
+      <div class="pair">
+        <div class="field"><label for="deadline">К какому числу</label>
+          <input id="deadline" name="deadline" type="date" required></div>
+        <div class="field"><label for="contact">Телефон или @имя в Telegram</label>
+          <input id="contact" name="contact" maxlength="100" autocomplete="tel" required></div>
+      </div>
+      <div class="trap" aria-hidden="true"><label for="website">Не заполняйте</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+      <button class="btn" type="submit">Оставить заявку</button>
+      <p class="note">Отправляя заявку, вы соглашаетесь с <a href="/privacy">обработкой данных</a>.</p>
+      <p class="problem" id="problem" role="alert"></p>
+    </form>
+    <div id="sent" class="sent" tabindex="-1" hidden>
+      <h3>Остался один шаг</h3>
+      <p>Мы сохранили заявку. Откройте бота, нажмите «Старт» и отправьте её: цена, оплата и готовый файл придут туда.</p>
+      <a class="btn" id="continue" href="{{BOT}}">Продолжить в Telegram</a>
+      <p class="note">Нет Telegram под рукой? Администратор свяжется с вами по указанному контакту.</p>
+    </div>
+    <noscript><p class="problem">Для формы нужен JavaScript. Оставить заявку можно <a href="{{BOT}}">в Telegram</a>.</p></noscript>
+  </div>
+</section>
+
+<section class="wrap block" id="questions">
+  <h2>Частые вопросы</h2>
+  <div class="faq">
+    <details><summary>Сколько стоит работа?</summary><p>Цена зависит от задачи и срока. Администратор назовёт её после проверки заявки, до этого вы ничего не платите.</p></details>
+    <details><summary>Как платить?</summary><p>Переводом по реквизитам, которые покажет бот. Платите только по ним: авторы не принимают деньги напрямую.</p></details>
+    <details><summary>А если работа не понравится?</summary><p>Напишите об этом, когда получите часть для просмотра, до оплаты остатка. Автор внесёт правки. Споры и возвраты решает администратор: в боте есть кнопка «Позвать человека».</p></details>
+    <details><summary>Увидит ли кто-нибудь мой заказ?</summary><p>Автор видит задание и файлы, но не ваше имя и контакт. В примеры работ попадают только заказы, на показ которых заказчик согласился.</p></details>
+  </div>
+</section>
+</main>
+
+<footer><div class="wrap foot"><span class="logo">StudBaza</span><a href="{{BOT}}">Telegram-бот</a><a href="/privacy">Обработка данных</a></div></footer>
+</body>
+</html>

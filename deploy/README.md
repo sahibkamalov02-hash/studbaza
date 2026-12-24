@@ -2,7 +2,7 @@
 
 ## Какой сервер арендовать
 
-VPS с **Ubuntu 24.04**, 1 ядро, 1 ГБ памяти, диск от 20 ГБ. Из страны сервера должны быть доступны Telegram и Claude API. Домен и открытые порты для ботов не нужны.
+VPS с **Ubuntu 24.04**, 1 ядро, 1 ГБ памяти, диск от 20 ГБ. Из страны сервера должны быть доступны Telegram и Claude API. Для ботов домен не нужен, для сайта понадобится.
 
 ## Установка
 
@@ -37,18 +37,30 @@ nano /opt/studbaza/.env
 
 **Не запускайте тех же ботов одновременно на компьютере и на сервере**: Telegram отдаёт сообщения только одному из них.
 
+## Сайт
+
+1. Купите домен и в его настройках DNS создайте запись типа A с адресом сервера. Она начинает работать в срок от нескольких минут до суток.
+2. Впишите в `/opt/studbaza/.env` имя клиентского бота `CLIENT_BOT_USERNAME` и домен `SITE_DOMAIN`.
+3. Повторите установку. Она поставит веб-сервер Caddy, он сам получит сертификат HTTPS:
+
+```bash
+bash /opt/studbaza/deploy/install.sh
+```
+
+Если у хостинга включён сетевой экран, откройте в нём порты 80 и 443.
+
 ## Каждый день
 
 Работают ли боты:
 
 ```bash
-systemctl status studbaza-staff studbaza-client --no-pager
+systemctl status studbaza-staff studbaza-client studbaza-web --no-pager
 ```
 
 Последние записи и ошибки:
 
 ```bash
-journalctl -u studbaza-staff -u studbaza-client -n 50 --no-pager
+journalctl -u studbaza-staff -u studbaza-client -u studbaza-web -n 50 --no-pager
 ```
 
 После любой правки `.env` повторите шаг 3. Обновить до новой версии с GitHub:
@@ -75,10 +87,10 @@ scp -r root@АДРЕС_СЕРВЕРА:/var/backups/studbaza ./studbaza-backups
 
 ### Восстановление
 
-Остановите ботов:
+Остановите ботов и сайт:
 
 ```bash
-systemctl stop studbaza-staff studbaza-client
+systemctl stop studbaza-staff studbaza-client studbaza-web
 ```
 
 Отложите текущие данные и распакуйте копию, подставив её имя:
@@ -87,10 +99,10 @@ systemctl stop studbaza-staff studbaza-client
 mv /var/lib/studbaza /var/lib/studbaza.old && install -d -o studbaza -g studbaza -m 750 /var/lib/studbaza && tar -xzf /var/backups/studbaza/ИМЯ_КОПИИ.tar.gz -C /var/lib/studbaza && chown -R studbaza:studbaza /var/lib/studbaza
 ```
 
-Запустите ботов:
+Запустите их снова:
 
 ```bash
-systemctl start studbaza-staff studbaza-client
+systemctl start studbaza-staff studbaza-client studbaza-web
 ```
 
 ## Закрытый репозиторий
